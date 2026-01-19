@@ -1,0 +1,542 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Hotel Daily Report Converter</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.5/babel.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        // Initialize PDF.js worker BEFORE using it
+        if (typeof pdfjsLib !== 'undefined') {
+            pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+        }
+
+        const { useState } = React;
+
+        function App() {
+            const [pdfFile, setPdfFile] = useState(null);
+            const [extractedData, setExtractedData] = useState(null);
+            const [isProcessing, setIsProcessing] = useState(false);
+            const [error, setError] = useState(null);
+
+            const handleFileUpload = async (e) => {
+                const file = e.target.files[0];
+                if (file && file.type === 'application/pdf') {
+                    setPdfFile(file);
+                    setError(null);
+                    await extractPDFData(file);
+                } else if (file) {
+                    setError('Please upload a valid PDF file.');
+                }
+            };
+
+            const extractPDFData = async (file) => {
+                setIsProcessing(true);
+                setError(null);
+
+                try {
+                    const arrayBuffer = await file.arrayBuffer();
+                    const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+                    let fullText = '';
+
+                    for (let i = 1; i <= pdf.numPages; i++) {
+                        const page = await pdf.getPage(i);
+                        const textContent = await page.getTextContent();
+                        const pageText = textContent.items.map(item => item.str).join(' ');
+                        fullText += pageText + '\n';
+                    }
+
+                    // Parse the extracted text into structured data
+                    const data = parseReportData(fullText);
+                    setExtractedData(data);
+                } catch (error) {
+                    console.error('Error extracting PDF:', error);
+                    setError('Error processing PDF. Please ensure the file is not corrupted and try again.');
+                    setExtractedData(null);
+                }
+
+                setIsProcessing(false);
+            };
+
+            const parseReportData = (text) => {
+                // Helper function to extract first value from regex match
+                const extractValue = (regex) => {
+                    const match = text.match(regex);
+                    return match ? match[1].trim() : 'N/A';
+                };
+
+                // Helper function to extract numeric value (first occurrence)
+                const extractFirstNumber = (regex) => {
+                    const match = text.match(regex);
+                    if (match && match[1]) {
+                        return match[1].trim();
+                    }
+                    return 'N/A';
+                };
+
+                // Extract key information from the PDF text
+                const data = {
+                    date: extractValue(/DATE:\s*(\d+\.\s*\w+\s*\d+|\w+\s+\d+,?\s*\d+)/i),
+                    weather: extractValue(/WEATHER:\s*([^°\n]+\s*\d+°C)/i),
+                    monthGoal: extractValue(/MONTH\s+GOAL[\s:]+(\d+)/i),
+                    yearGoal: extractValue(/YEAR\s+GOAL[\s:]+(\d+)/i),
+                    mtdActual: extractValue(/MTD\s+ACTUAL[\s:]+(\d+)/i),
+                    ytdActual: extractValue(/YTD\s+ACTUAL[\s:]+(\d+)/i),
+                    occupancy: extractValue(/OCC(?:UPANCY)?[\s:]+(\d+%)/i),
+                    adr: extractValue(/ADR[\s:]+(?:CHF\s+)?([\d'.,]+)/i),
+                    revPar: extractValue(/REV\s*PAR[\s:]+(?:CHF\s+)?([\d'.,]+)/i),
+                    roomRevenue: extractValue(/(?:Room\s+Revenue|Yesterday)[\s:]+(?:CHF\s+)?([\d'.,]+)/i),
+                    fbRevenue: extractValue(/F\s*&\s*B[\s:]+(?:CHF\s+)?([\d'.,]+)/i),
+                    guestSatisfaction: {
+                        overall: extractFirstNumber(/GSS\s+(?:OS|Overall\s+Score)[\s:]+(\d+\.?\d*)/i),
+                        cleanliness: extractFirstNumber(/Cleanliness[\s:]+(\d+\.?\d*)/i),
+                        staffService: extractFirstNumber(/Staff\s+Service[\s:]+(\d+\.?\d*)/i),
+                    },
+                    bookingCom: extractFirstNumber(/Booking\.com[\s:]+(\d+\.?\d*)/i),
+                    expedia: extractFirstNumber(/Expedia[\s:]+(\d+\.?\d*)/i),
+                    tripAdvisor: extractFirstNumber(/Trip\s*Advisor[\s:]+(\d+\.?\d*)/i),
+                    google: extractFirstNumber(/Google[\s:]+(\d+\.?\d*)/i),
+                };
+
+                return data;
+            };
+
+            // Helper function to safely convert rating to percentage
+            const ratingToPercentage = (rating) => {
+                if (!rating || rating === 'N/A') return 0;
+                const num = parseFloat(rating);
+                if (isNaN(num)) return 0;
+                // Assuming ratings are out of 10
+                return Math.min(num * 10, 100);
+            };
+
+            const generateHTML = () => {
+                if (!extractedData) return;
+
+                const htmlContent = `<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Hotel Daily Report - ${extractedData.date}</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            padding: 20px;
+            min-height: 100vh;
+        }
+
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            background: white;
+            border-radius: 20px;
+            box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+            overflow: hidden;
+        }
+
+        .header {
+            background: linear-gradient(135deg, #1e3a8a 0%, #3b82f6 100%);
+            color: white;
+            padding: 40px;
+            text-align: center;
+        }
+
+        .header h1 {
+            font-size: 2.5rem;
+            margin-bottom: 10px;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.2);
+        }
+
+        .header p {
+            font-size: 1.2rem;
+            opacity: 0.9;
+        }
+
+        .content {
+            padding: 40px;
+        }
+
+        .info-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+            gap: 20px;
+            margin-bottom: 40px;
+        }
+
+        .info-card {
+            background: linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%);
+            padding: 25px;
+            border-radius: 15px;
+            border-left: 5px solid #3b82f6;
+            transition: transform 0.3s ease, box-shadow 0.3s ease;
+        }
+
+        .info-card:hover {
+            transform: translateY(-5px);
+            box-shadow: 0 10px 25px rgba(0,0,0,0.1);
+        }
+
+        .info-card h3 {
+            color: #1e3a8a;
+            font-size: 0.9rem;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            margin-bottom: 10px;
+        }
+
+        .info-card .value {
+            font-size: 2rem;
+            font-weight: bold;
+            color: #1e40af;
+        }
+
+        .section {
+            margin-bottom: 40px;
+        }
+
+        .section h2 {
+            color: #1e3a8a;
+            font-size: 1.8rem;
+            margin-bottom: 20px;
+            padding-bottom: 10px;
+            border-bottom: 3px solid #3b82f6;
+        }
+
+        .metrics-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 15px;
+        }
+
+        .metric-item {
+            background: #f1f5f9;
+            padding: 20px;
+            border-radius: 10px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+
+        .metric-label {
+            font-weight: 600;
+            color: #475569;
+        }
+
+        .metric-value {
+            font-size: 1.3rem;
+            font-weight: bold;
+            color: #1e40af;
+        }
+
+        .rating-card {
+            background: white;
+            border: 2px solid #e2e8f0;
+            padding: 20px;
+            border-radius: 10px;
+            margin-bottom: 15px;
+        }
+
+        .rating-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 15px;
+        }
+
+        .rating-name {
+            font-weight: bold;
+            color: #1e3a8a;
+            font-size: 1.1rem;
+        }
+
+        .rating-score {
+            font-size: 1.5rem;
+            font-weight: bold;
+            color: #10b981;
+        }
+
+        .rating-bar {
+            height: 10px;
+            background: #e2e8f0;
+            border-radius: 5px;
+            overflow: hidden;
+        }
+
+        .rating-fill {
+            height: 100%;
+            background: linear-gradient(90deg, #10b981 0%, #059669 100%);
+            transition: width 0.5s ease;
+        }
+
+        .footer {
+            background: #1e293b;
+            color: white;
+            text-align: center;
+            padding: 20px;
+            margin-top: 40px;
+        }
+
+        @media print {
+            body {
+                background: white;
+                padding: 0;
+            }
+            .container {
+                box-shadow: none;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>🏨 Marriott Hotel Daily Report</h1>
+            <p>${extractedData.date} | ${extractedData.weather}</p>
+        </div>
+
+        <div class="content">
+            <div class="info-grid">
+                <div class="info-card">
+                    <h3>Month Goal</h3>
+                    <div class="value">${extractedData.monthGoal}</div>
+                </div>
+                <div class="info-card">
+                    <h3>Year Goal</h3>
+                    <div class="value">${extractedData.yearGoal}</div>
+                </div>
+                <div class="info-card">
+                    <h3>MTD Actual</h3>
+                    <div class="value">${extractedData.mtdActual}</div>
+                </div>
+                <div class="info-card">
+                    <h3>YTD Actual</h3>
+                    <div class="value">${extractedData.ytdActual}</div>
+                </div>
+            </div>
+
+            <div class="section">
+                <h2>💰 Revenue Metrics</h2>
+                <div class="metrics-grid">
+                    <div class="metric-item">
+                        <span class="metric-label">Occupancy</span>
+                        <span class="metric-value">${extractedData.occupancy}</span>
+                    </div>
+                    <div class="metric-item">
+                        <span class="metric-label">ADR</span>
+                        <span class="metric-value">CHF ${extractedData.adr}</span>
+                    </div>
+                    <div class="metric-item">
+                        <span class="metric-label">RevPAR</span>
+                        <span class="metric-value">CHF ${extractedData.revPar}</span>
+                    </div>
+                    <div class="metric-item">
+                        <span class="metric-label">Room Revenue</span>
+                        <span class="metric-value">CHF ${extractedData.roomRevenue}</span>
+                    </div>
+                    <div class="metric-item">
+                        <span class="metric-label">F&B Revenue</span>
+                        <span class="metric-value">CHF ${extractedData.fbRevenue}</span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="section">
+                <h2>⭐ Guest Satisfaction Scores</h2>
+                <div class="rating-card">
+                    <div class="rating-header">
+                        <span class="rating-name">Overall Score</span>
+                        <span class="rating-score">${extractedData.guestSatisfaction.overall}</span>
+                    </div>
+                    <div class="rating-bar">
+                        <div class="rating-fill" style="width: ${ratingToPercentage(extractedData.guestSatisfaction.overall)}%"></div>
+                    </div>
+                </div>
+                <div class="rating-card">
+                    <div class="rating-header">
+                        <span class="rating-name">Cleanliness</span>
+                        <span class="rating-score">${extractedData.guestSatisfaction.cleanliness}</span>
+                    </div>
+                    <div class="rating-bar">
+                        <div class="rating-fill" style="width: ${ratingToPercentage(extractedData.guestSatisfaction.cleanliness)}%"></div>
+                    </div>
+                </div>
+                <div class="rating-card">
+                    <div class="rating-header">
+                        <span class="rating-name">Staff Service</span>
+                        <span class="rating-score">${extractedData.guestSatisfaction.staffService}</span>
+                    </div>
+                    <div class="rating-bar">
+                        <div class="rating-fill" style="width: ${ratingToPercentage(extractedData.guestSatisfaction.staffService)}%"></div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="section">
+                <h2>🌐 Online Reviews</h2>
+                <div class="metrics-grid">
+                    <div class="metric-item">
+                        <span class="metric-label">Booking.com</span>
+                        <span class="metric-value">${extractedData.bookingCom}</span>
+                    </div>
+                    <div class="metric-item">
+                        <span class="metric-label">Expedia</span>
+                        <span class="metric-value">${extractedData.expedia}</span>
+                    </div>
+                    <div class="metric-item">
+                        <span class="metric-label">TripAdvisor</span>
+                        <span class="metric-value">${extractedData.tripAdvisor}</span>
+                    </div>
+                    <div class="metric-item">
+                        <span class="metric-label">Google</span>
+                        <span class="metric-value">${extractedData.google}</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="footer">
+            <p>Generated on ${new Date().toLocaleDateString()} | Marriott Hotel Daily Report</p>
+        </div>
+    </div>
+</body>
+</html>`;
+
+                // Create and download the HTML file
+                const blob = new Blob([htmlContent], { type: 'text/html' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `hotel-report-${extractedData.date.replace(/\s+/g, '-').replace(/[^a-zA-Z0-9-]/g, '')}.html`;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                URL.revokeObjectURL(url);
+            };
+
+            return (
+                <div className="min-h-screen bg-gradient-to-br from-blue-900 via-purple-900 to-indigo-900 py-12 px-4">
+                    <div className="max-w-4xl mx-auto">
+                        <div className="bg-white rounded-3xl shadow-2xl overflow-hidden">
+                            <div className="bg-gradient-to-r from-blue-600 to-indigo-600 p-8 text-white">
+                                <h1 className="text-4xl font-bold mb-2">🏨 Hotel Report Converter</h1>
+                                <p className="text-lg opacity-90">Convert your daily PDF reports to beautiful HTML</p>
+                            </div>
+
+                            <div className="p-8">
+                                <div className="mb-8">
+                                    <label className="block mb-4">
+                                        <span className="text-gray-700 font-semibold text-lg">Upload Your Hotel Daily Report (PDF)</span>
+                                        <input
+                                            type="file"
+                                            accept="application/pdf"
+                                            onChange={handleFileUpload}
+                                            className="mt-3 block w-full text-sm text-gray-500 file:mr-4 file:py-3 file:px-6 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100 file:cursor-pointer cursor-pointer"
+                                        />
+                                    </label>
+                                </div>
+
+                                {error && (
+                                    <div className="mb-6 bg-red-50 border-l-4 border-red-500 p-4 rounded-lg">
+                                        <div className="flex items-center">
+                                            <span className="text-2xl mr-3">❌</span>
+                                            <div>
+                                                <h3 className="text-lg font-bold text-red-800">Error</h3>
+                                                <p className="text-red-700">{error}</p>
+                                            </div>
+                                        </div>
+                                    </div>
+                                )}
+
+                                {isProcessing && (
+                                    <div className="text-center py-12">
+                                        <div className="inline-block animate-spin rounded-full h-16 w-16 border-t-4 border-b-4 border-blue-500 mb-4"></div>
+                                        <p className="text-gray-600 text-lg">Processing your PDF...</p>
+                                    </div>
+                                )}
+
+                                {extractedData && !isProcessing && (
+                                    <div className="space-y-6">
+                                        <div className="bg-green-50 border-l-4 border-green-500 p-6 rounded-lg">
+                                            <div className="flex items-center">
+                                                <span className="text-3xl mr-3">✅</span>
+                                                <div>
+                                                    <h3 className="text-lg font-bold text-green-800">PDF Processed Successfully!</h3>
+                                                    <p className="text-green-700">Your report data has been extracted and is ready to convert.</p>
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        <div className="bg-gradient-to-r from-gray-50 to-gray-100 p-6 rounded-xl">
+                                            <h3 className="font-bold text-xl mb-4 text-gray-800">📊 Preview of Extracted Data:</h3>
+                                            <div className="grid grid-cols-2 gap-4 text-sm">
+                                                <div className="bg-white p-3 rounded-lg shadow-sm">
+                                                    <span className="font-semibold text-gray-600">Date:</span>
+                                                    <span className="ml-2 text-gray-800">{extractedData.date}</span>
+                                                </div>
+                                                <div className="bg-white p-3 rounded-lg shadow-sm">
+                                                    <span className="font-semibold text-gray-600">Weather:</span>
+                                                    <span className="ml-2 text-gray-800">{extractedData.weather}</span>
+                                                </div>
+                                                <div className="bg-white p-3 rounded-lg shadow-sm">
+                                                    <span className="font-semibold text-gray-600">Occupancy:</span>
+                                                    <span className="ml-2 text-gray-800">{extractedData.occupancy}</span>
+                                                </div>
+                                                <div className="bg-white p-3 rounded-lg shadow-sm">
+                                                    <span className="font-semibold text-gray-600">ADR:</span>
+                                                    <span className="ml-2 text-gray-800">CHF {extractedData.adr}</span>
+                                                </div>
+                                            </div>
+                                        </div>
+
+                                        <button
+                                            onClick={generateHTML}
+                                            className="w-full bg-gradient-to-r from-blue-600 to-indigo-600 text-white font-bold py-4 px-6 rounded-xl hover:from-blue-700 hover:to-indigo-700 transform hover:scale-105 transition-all duration-200 shadow-lg text-lg"
+                                        >
+                                            🚀 Generate & Download HTML Report
+                                        </button>
+                                    </div>
+                                )}
+
+                                {!pdfFile && !isProcessing && !error && (
+                                    <div className="text-center py-12">
+                                        <div className="text-6xl mb-4">📄</div>
+                                        <p className="text-gray-500 text-lg">Upload a PDF to get started</p>
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+
+                        <div className="mt-8 bg-white/10 backdrop-blur-lg rounded-xl p-6 text-white">
+                            <h3 className="font-bold text-xl mb-3">ℹ️ How it works:</h3>
+                            <ol className="list-decimal list-inside space-y-2 text-sm opacity-90">
+                                <li>Upload your hotel daily report PDF</li>
+                                <li>The app extracts all key metrics and data</li>
+                                <li>Click "Generate" to create a beautiful static HTML file</li>
+                                <li>The HTML file will download automatically - open it in any browser!</li>
+                            </ol>
+                        </div>
+                    </div>
+                </div>
+            );
+        }
+
+        ReactDOM.render(<App />, document.getElementById('root'));
+    </script>
+</body>
+</html>
